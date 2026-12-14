@@ -121,6 +121,103 @@ def draw(canvas, chart, levels):
                     label(x, y-14 if j % 2 == 0 else y+14, f"{levels[j]:.1f}g", color=color)
 
 
+class PedalPlayer(tk.Frame):
+    def __init__(self, parent, canvas):
+        super().__init__(parent, bg="white")
+        self.canvas = canvas
+        self.timer = None
+        self.playing = True
+        self.readout = tk.Label(self, bg="white", fg=INK, font=(FONT, 10, "bold"))
+        self.readout.pack(pady=(0, 6))
+        self.button = ttk.Button(self, text="暫停", width=5, style="Primary.TButton", command=self.toggle)
+        self.button.pack(side="left")
+        ttk.Button(self, text="回起點", width=6, command=lambda: self.seek(0)).pack(side="right")
+        self.progress = tk.DoubleVar()
+        slider = ttk.Scale(self, from_=0, to=100, variable=self.progress, command=self.seek)
+        slider.pack(fill="x", expand=True, padx=12)
+        self.bind("<Map>", self.schedule)
+        self.bind("<Unmap>", self.stop_timer)
+
+    def load(self, data):
+        self.angles, self.px, self.py, self.sx, self.sy, self.lengths = analysis.motion_samples(data)
+        self.base = data["px"], data["py"]
+        self.index = 0
+        self.direction = 1
+
+    def schedule(self, event=None):
+        if self.playing and self.winfo_ismapped() and self.timer is None:
+            self.timer = self.after(20, self.tick)
+
+    def stop_timer(self, event=None):
+        if self.timer is not None:
+            self.after_cancel(self.timer)
+            self.timer = None
+
+    def tick(self):
+        self.timer = None
+        if not self.winfo_ismapped():
+            return
+        self.index += self.direction
+        if self.index in (0, len(self.angles)-1):
+            self.direction *= -1
+        self.render()
+        self.schedule()
+
+    def toggle(self):
+        self.playing = not self.playing
+        self.button.configure(text="暫停" if self.playing else "播放")
+        if self.playing:
+            self.schedule()
+        else:
+            self.stop_timer()
+
+    def seek(self, value):
+        if self.playing:
+            self.toggle()
+        self.index = round(float(value)*(len(self.angles)-1)/100)
+        self.direction = -1 if self.index == len(self.angles)-1 else 1
+        self.render()
+
+    def render(self):
+        i = self.index
+        self.progress.set(100*i/(len(self.angles)-1))
+        self.readout.configure(text=f"推角  {self.angles[i]:.2f}°     水平位移  {self.px[i]-self.px[0]:.2f} mm"
+                                    f"     感測器長度  {self.lengths[i]:.2f} mm")
+        c = self.canvas
+        c.delete("all")
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 200 or h < 140:
+            return
+        # Fit the entire stroke at a fixed scale so both anchors stay stationary.
+        xmin, xmax = bounds(self.px+self.sx+[0, self.base[0]])
+        ymin, ymax = bounds(self.py+self.sy+[0, self.base[1]])
+        scale = min((w-80)/(xmax-xmin), (h-84)/(ymax-ymin))
+
+        def point(x, y):
+            return (w/2 + (x-(xmin+xmax)/2)*scale, h/2+14 - (y-(ymin+ymax)/2)*scale)
+
+        pivot, base = point(0, 0), point(*self.base)
+        foot, joint = point(self.px[i], self.py[i]), point(self.sx[i], self.sy[i])
+        blue, orange = COLORS[2], COLORS[1]
+        for j, (name, color) in enumerate((("踏板", blue), ("踩踏點", orange), ("感測器", TEAL), ("固定點", INK))):
+            x = w*(j+0.5)/4
+            c.create_oval(x-29, 15, x-19, 25, fill=color, outline="")
+            c.create_text(x-12, 20, text=name, anchor="w", fill=INK, font=(FONT, 10))
+        for xs, ys, color in ((self.px, self.py, orange), (self.sx, self.sy, TEAL)):
+            c.create_line([point(x, y) for x, y in zip(xs, ys)], fill=color, dash=(4, 3), width=2)
+        c.create_polygon(pivot, foot, joint, fill="#dbe6ff", outline=blue, width=5, joinstyle="round")
+        # The housing stays the same length while the shaft slides inside it.
+        length = self.lengths[i]
+        if length:
+            ratio = 0.58*min(self.lengths)/length
+            end = tuple(a+(b-a)*ratio for a, b in zip(base, joint))
+            c.create_line(base, joint, width=6, fill="#72b9b5")
+            c.create_line(base, end, width=15, fill=TEAL, capstyle="round")
+        for (x, y), color in ((pivot, INK), (base, INK), (foot, orange), (joint, TEAL)):
+            c.create_oval(x-8, y-8, x+8, y+8, fill=color, outline="white", width=2)
+            c.create_oval(x-2, y-2, x+2, y+2, fill="white", outline="")
+
+
 class Page(ttk.Frame):
     def __init__(self, parent, module, calculate):
         super().__init__(parent, padding=14)
@@ -167,6 +264,7 @@ class Page(ttk.Frame):
         self.summary = tk.Frame(right, bg="#e6f4f2")
         self.summary.pack(side="bottom", fill="x", padx=14, pady=12)
         self.canvas = tk.Canvas(right, bg="white", highlightthickness=0, width=1, height=1)
+        self.player = PedalPlayer(right, self.canvas) if module == "pedal_box" else None
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.redraw)
         self.reset()
@@ -201,7 +299,11 @@ class Page(ttk.Frame):
         self.charts = charts
         self.levels = analysis.grid(0.1, data["mu"], 10) if "mu" in data else []
         index = max(0, self.selector.current())
-        self.selector.configure(values=[c[0] for c in charts])
+        titles = [c[0] for c in charts]
+        if self.player:
+            self.player.load(data)
+            titles.insert(0, "踏板機構動畫")
+        self.selector.configure(values=titles)
         self.selector.current(index)
         for widget in self.summary.winfo_children():
             widget.destroy()
@@ -213,8 +315,18 @@ class Page(ttk.Frame):
         self.redraw()
 
     def redraw(self, event=None):
-        if self.charts:
-            draw(self.canvas, self.charts[self.selector.current()], self.levels)
+        if not self.charts:
+            return
+        index = self.selector.current()
+        if self.player:
+            if index == 0:
+                self.player.pack(side="bottom", fill="x", padx=18, before=self.canvas)
+                self.player.render()
+                return
+            self.player.stop_timer()
+            self.player.pack_forget()
+            index -= 1
+        draw(self.canvas, self.charts[index], self.levels)
 
 
 def create_app():

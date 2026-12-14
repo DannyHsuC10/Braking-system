@@ -79,7 +79,7 @@ def pedal(d):
     ], results
 
 
-def motion(d):
+def motion_samples(d):
     angles = grid(0, d["pedal_push_theta_deg"], 101)
 
     def trajectory(radius, initial):
@@ -89,6 +89,11 @@ def motion(d):
     px, py = trajectory(d["r_pedal"], d["pedal_i_angle_deg"])
     sx, sy = trajectory(d["r_sensor"], d["sensor_i_angle_deg"])
     lengths = [math.hypot(d["px"]-x, d["py"]-y) for x, y in zip(sx, sy)]
+    return angles, px, py, sx, sy, lengths
+
+
+def motion(d):
+    angles, px, py, sx, sy, lengths = motion_samples(d)
     changes = [a-b for a, b in zip(lengths, lengths[1:])]
     displacement = [x-px[0] for x in px]
     series = [("感測器軌跡", sx, sy), ("踏板軌跡", px, py)]
